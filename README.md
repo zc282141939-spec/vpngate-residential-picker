@@ -66,9 +66,22 @@ before trusting.
   repo's.
 - No tracking, no telemetry, no accounts.
 
+## Changelog
+
+- **v0.1.1 (2026-12-14)** — maintenance fix, verified live: the VPN Gate
+  HTTPS list endpoint returns an empty reply from some networks, so the
+  downloader now falls back to HTTP. The ISP filter was also fixed: the
+  list's Operator field is a hostname, not an ISP, so residential
+  filtering now uses the ip-api ISP lookup instead (it previously dropped
+  every node). Also fixed `--country` being counted twice when given
+  explicitly. Tested 2026-12-14: 97 list rows, 21 JP + 31 KR residential
+  TCP candidates, top 6 all port-open (Chubu, Sony, SoftBank, LG
+  POWERCOMM, KORNET, SK Broadband).
+
 ## Roadmap
 
 - **v0.1 (this starter)** — screening + ranked candidate list.
+- **v0.1.1** — HTTPS fallback + ISP-filter fix (done, see above).
 - **v0.2** — one-click Mihomo subscription output, validated by a real
   import test on a phone.
 - **v0.3** — scheduled rescreening, dead-node rotation, and a short

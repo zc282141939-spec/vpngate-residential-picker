@@ -63,7 +63,7 @@ RESIDENTIAL_ISPS = {
            "BIGLOBE", "OPTAGE", "K-OPTICOM", "TOKAI",
            "CHUBU TELECOMMUNICATIONS"],
     "KR": ["KOREA TELECOM", "KORNET", "SK BROADBAND", "LG U+",
-           "LG POWERCOMM", "LG DACOM"],
+           "LG UPLUS", "LG POWERCOMM", "LG DACOM", "LG HELLOVISION"],
 }
 
 # Best-effort ISP check without an API key: the public list itself reports
@@ -72,9 +72,21 @@ IP_API_BATCH = "http://ip-api.com/batch?fields=query,status,proxy,hosting,isp,or
 
 
 def fetch_server_list():
-    req = urllib.request.Request(LIST_URL, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        text = resp.read().decode("utf-8", errors="ignore")
+    # vpngate.net's HTTPS endpoint intermittently returns an empty reply
+    # from some networks (observed 2026-12-14 from a datacenter VM);
+    # plain HTTP works from the same network, so fall back to it.
+    # The list itself is public data, no credentials are involved.
+    last_exc = None
+    for url in (LIST_URL, LIST_URL.replace("https://", "http://")):
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                text = resp.read().decode("utf-8", errors="ignore")
+            break
+        except Exception as exc:  # noqa: BLE001 - try the next URL
+            last_exc = exc
+    else:
+        raise last_exc
     lines = [ln for ln in text.splitlines() if ln and not ln.startswith("*")]
     if lines:
         lines[0] = lines[0].lstrip("#")
@@ -144,11 +156,10 @@ def screen(rows, countries):
         parsed = parse_config(row.get("OpenVPN_ConfigData_Base64", ""))
         if not parsed or parsed["proto"] != "tcp":
             continue
-        haystack = " ".join([
-            row.get("Operator", ""), row.get("HostName", ""),
-        ]).upper()
-        if not any(k in haystack for k in RESIDENTIAL_ISPS[country]):
-            continue
+        # NOTE: the public list's Operator field is a hostname/owner
+        # ("DESKTOP-... 's owner"), not the ISP, so ISP filtering
+        # happens later in main(), using the ip-api lookup. Filtering
+        # here on Operator would drop every node (fixed 2026-12-14).
         cand = {"country": country, "ip": ip, "hostname": row.get("HostName"),
                 "operator": row.get("Operator"), "score": score,
                 "sessions": sessions, "speed_mbps": round(speed_mbps, 1),
@@ -180,7 +191,7 @@ def to_candidates_yaml(nodes):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--country", action="append", default=["JP"],
+    ap.add_argument("--country", action="append", default=None,
                     help="country to include (repeatable, e.g. --country JP --country KR)")
     ap.add_argument("--top", type=int, default=8,
                     help="nodes per country in the output")
@@ -188,7 +199,7 @@ def main():
     ap.add_argument("--no-probe", action="store_true",
                     help="skip the TCP port probe")
     args = ap.parse_args()
-    countries = [c.upper() for c in args.country]
+    countries = [c.upper() for c in (args.country or ["JP"])]
 
     try:
         rows = fetch_server_list()
@@ -206,9 +217,17 @@ def main():
         cands = []
         for ip, cand in pools[country].items():
             info = flags.get(ip, {})
+            # NOTE: ip-api marks every VPN Gate exit as proxy=True, so
+            # proxy is not a useful filter here; hosting + ISP are.
             if info.get("hosting") is True:
                 continue
+            isp = (info.get("isp") or "").upper()
             cand["isp"] = info.get("isp") or cand["operator"]
+            # ISP is the only reliable residential signal in the list.
+            # When ip-api answered, require a residential ISP; when it
+            # did not answer, keep the node (marked by its operator).
+            if isp and not any(k in isp for k in RESIDENTIAL_ISPS[country]):
+                continue
             cands.append(cand)
         cands.sort(key=lambda x: (-x["speed_mbps"], x["sessions"]))
         for cand in cands[:args.top]:
